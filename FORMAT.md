@@ -59,8 +59,11 @@ order: how the canonicalizer resolved each name to a pattern of the module.
   top-level value is one, with that definition's pattern. A read of a var
   names the var's pattern, never which assignment it sees: the
   canonicalizer doesn't model that.
-- **An `r` record** is a var reassignment, an `s_reassign`: the statement's
-  span, then the span of the var's pattern.
+- **An `r` record** is a var reassignment, an `s_reassign`: the span the
+  canonicalizer gives the statement, then the span of the var's pattern.
+  That first span covers only the reassigned `$name` (`$total = $total + 2`
+  at 10:2 gives `10 2 10 8`), not the whole statement, so a tool joins it
+  on where the statement starts.
 - **Desugaring has reads and bindings of its own**, with source spans.
   String interpolation binds a pattern at the read's own span and reads it
   there, so `"hello ${name}"` gives two `l` records at `name`'s span, one
