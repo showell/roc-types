@@ -7,6 +7,11 @@
 //! to read. The checker is roc-lang/roc's, at the commit roc-version pins,
 //! so the types are what that compiler infers.
 //!
+//! Beside the types, the canonicalizer's own resolution of names: for each
+//! local read (`e_lookup_local`) the pattern that binds it, and for each
+//! var reassignment (`s_reassign`) the var's pattern, so a tool can hold
+//! its own scoping to Roc's (FORMAT.md, "Bindings").
+//!
 //! It goes through `BuildEnv` rather than driving the `Coordinator` itself
 //! because `Coordinator.discoverAppFromPath` falls short of `roc check` in
 //! two ways. It registers only the packages the app's own header names, so
@@ -35,7 +40,7 @@ const CirVisitor = @import("cir_visitor.zig").CirVisitor;
 const VisitAction = @import("cir_visitor.zig").VisitAction;
 
 /// The format's number, in its first line (FORMAT.md).
-const format = 1;
+const format = 2;
 
 const CIR = can.CIR;
 const ModuleEnv = can.ModuleEnv;
@@ -47,10 +52,20 @@ const Seen = struct {
     region: base.Region,
 };
 
+/// A name the canonicalizer resolved to a pattern of this module: a local
+/// read (`l`) or a var reassignment (`r`), with the binding pattern.
+const Bound = struct {
+    is_read: bool,
+    region: base.Region,
+    binding_tag: []const u8,
+    binding_region: base.Region,
+};
+
 const Collect = struct {
     gpa: std.mem.Allocator,
     store: *const can.NodeStore,
     out: std.ArrayList(Seen) = .empty,
+    bound: std.ArrayList(Bound) = .empty,
     // The visitor's callbacks return no error, so a failed append is kept
     // here and raised after the walk.
     oom: bool = false,
@@ -60,8 +75,25 @@ const Collect = struct {
             c.oom = true;
         };
     }
+    fn addBound(c: *Collect, b: Bound) void {
+        c.bound.append(c.gpa, b) catch {
+            c.oom = true;
+        };
+    }
     fn expr(c: *Collect, idx: CIR.Expr.Idx, e: CIR.Expr) VisitAction {
-        c.add(.{ .is_expr = true, .idx = @backingInt(idx), .tag = @tagName(e), .region = c.store.getExprRegion(idx) });
+        const region = c.store.getExprRegion(idx);
+        c.add(.{ .is_expr = true, .idx = @backingInt(idx), .tag = @tagName(e), .region = region });
+        switch (e) {
+            .e_lookup_local => |l| c.addBound(.{ .is_read = true, .region = region, .binding_tag = @tagName(c.store.getPattern(l.pattern_idx)), .binding_region = c.store.getPatternRegion(l.pattern_idx) }),
+            else => {},
+        }
+        return .continue_traversal;
+    }
+    fn stmt(c: *Collect, idx: CIR.Statement.Idx, s: CIR.Statement) VisitAction {
+        switch (s) {
+            .s_reassign => |r| c.addBound(.{ .is_read = false, .region = c.store.getStatementRegion(idx), .binding_tag = @tagName(c.store.getPattern(r.pattern_idx)), .binding_region = c.store.getPatternRegion(r.pattern_idx) }),
+            else => {},
+        }
         return .continue_traversal;
     }
     fn pat(c: *Collect, idx: CIR.Pattern.Idx, p: CIR.Pattern) VisitAction {
@@ -116,7 +148,8 @@ fn normal(arena: std.mem.Allocator, path: []const u8) !?[]const u8 {
 fn dumpModule(gpa: std.mem.Allocator, out: *std.Io.Writer, path: []const u8, env: *ModuleEnv) !void {
     var c: Collect = .{ .gpa = gpa, .store = &env.store };
     defer c.out.deinit(gpa);
-    var v = CirVisitor(Collect).init(&c, .{ .visit_expr_pre = Collect.expr, .visit_pattern_pre = Collect.pat });
+    defer c.bound.deinit(gpa);
+    var v = CirVisitor(Collect).init(&c, .{ .visit_expr_pre = Collect.expr, .visit_stmt_pre = Collect.stmt, .visit_pattern_pre = Collect.pat });
     for (env.store.sliceDefs(env.all_defs)) |def_idx| {
         const def = env.store.getDef(def_idx);
         v.walkPattern(&env.store, def.pattern);
@@ -139,6 +172,18 @@ fn dumpModule(gpa: std.mem.Allocator, out: *std.Io.Writer, path: []const u8, env
         try out.print("t\t{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t", .{ if (s.is_expr) "expr" else "pat", s.tag, a[0], a[1], b[0], b[1] });
         try escaped(out, tw.get());
         try out.writeByte('\n');
+    }
+    // The bindings after the types, in the same visit order.
+    for (c.bound.items) |b| {
+        const a = lineCol(starts, b.region.start.offset);
+        const z = lineCol(starts, b.region.end.offset);
+        const p = lineCol(starts, b.binding_region.start.offset);
+        const q = lineCol(starts, b.binding_region.end.offset);
+        if (b.is_read) {
+            try out.print("l\t{d}\t{d}\t{d}\t{d}\t{s}\t{d}\t{d}\t{d}\t{d}\n", .{ a[0], a[1], z[0], z[1], b.binding_tag, p[0], p[1], q[0], q[1] });
+        } else {
+            try out.print("r\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\n", .{ a[0], a[1], z[0], z[1], p[0], p[1], q[0], q[1] });
+        }
     }
 }
 

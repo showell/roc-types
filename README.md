@@ -1,7 +1,8 @@
 # roc-types
 
 **roc-types prints the type of every expression and pattern in a Roc app, as
-Roc's own type checker infers it, as plain text that any program can read.**
+Roc's own type checker infers it, and the binding Roc's canonicalizer gives
+every local read, as plain text that any program can read.**
 
 The code here was written by AI coding agents (Claude), with human supervision. Point an agent at it, and at [FORMAT.md](FORMAT.md), to build a tool on its output.
 
@@ -61,6 +62,17 @@ one node, its fields separated by tabs: an expression or a pattern, the
 compiler's name for its kind, its span (start line, start column, end line,
 end column) and its type. So `Greeting.hello` on line 8, columns 8 to 22, is
 a `Str -> Str`, and the whole call is a `Str`.
+
+That output is format 1's. Format 2 adds, after each module's `t` lines, a binding record for each
+name the canonicalizer resolved inside the module: an `l` line for a local
+read, with the span of the pattern that binds it, and an `r` line for a var
+reassignment, with the var's pattern. In `Greeting.roc`, the read of `name`
+at line 4, columns 26 to 30, is bound by the parameter at columns 11 to 15:
+
+    l	4	26	4	30	assign	4	11	4	15
+
+So a tool with its own idea of Roc's scoping (a transpiler, a rename) can
+hold it to Roc's, joined by span to roc-ast's tree.
 
 [FORMAT.md](FORMAT.md) is the full contract: the columns, how a type is
 escaped, the order of the records, and the exit codes.

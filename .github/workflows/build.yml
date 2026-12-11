@@ -64,7 +64,8 @@ jobs:
       # The fixtures of test.shale, which holds them to their records: an
       # app whose package has a package of its own and an app on the Echo
       # platform are checked, and one with a type error in the inner package
-      # is refused. An asset that fails here is never built.
+      # is refused, and an app's local reads have their binding records
+      # (format 2's `l` and `r`). An asset that fails here is never built.
       - name: Fixtures
         working-directory: roc-types
         run: |
@@ -75,6 +76,9 @@ jobs:
           grep -q '^== /.*/tests/echo/main.roc$' /tmp/echo.out
           if "$bin" tests/broken/app/main.roc > /tmp/broken.out; then exit 1; fi
           if grep -q '^== ' /tmp/broken.out; then exit 1; fi
+          "$bin" tests/scopes/main.roc > /tmp/scopes.out
+          grep -qP '^l\t11\t41\t11\t50\tassign\t11\t2\t11\t11$' /tmp/scopes.out
+          grep -qP '^r\t[0-9]+\t[0-9]+\t[0-9]+\t[0-9]+\t9\t6\t9\t12$' /tmp/scopes.out
 
       - name: Tarball
         id: tarball

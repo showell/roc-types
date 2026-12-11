@@ -16,9 +16,14 @@
 --           and `echo!` is in scope: checked, and its call of `echo!` typed;
 --   imported  an app that imports a type module beside it: the module's
 --           types written, its function's among them;
---   notapp  a type module given as the root: refused as not an app.
+--   notapp  a type module given as the root: refused as not an app;
+--   scopes  an app whose names the canonicalizer resolves: its `l` records
+--           (a parameter, a var, a local function calling itself, a module
+--           value, an interpolation's own binding) and its `r` record (a
+--           var's reassignment), with the format-2 header.
 -- The build workflow's Smoke and Fixtures steps run the first four on every
--- build, by their exits, modules and header alone.
+-- build, by their exits, modules and header alone, and scopes by two of its
+-- binding records.
 
 const EXE = arg("exe", "")
 const TESTS = "tests"
@@ -31,9 +36,10 @@ function default_exe()
 end
 
 -- The `== <path>` lines of a run's output, each path's end below the
--- checkout (`tests/...`), and its `t` records by module.
+-- checkout (`tests/...`), its `t` records by module (without the `t\t`),
+-- and its binding records (`l` and `r` lines, whole) by module.
 function modules_of(out)
-  local got = {paths = {}, records = {}}
+  local got = {paths = {}, records = {}, bindings = {}}
   local path = ""
   for l in lines(out) do
     if starts_with(l, "== ") then
@@ -41,8 +47,11 @@ function modules_of(out)
       path = at == nil and sub(l, 4) or sub(l, at + 1)
       push(got.paths, path)
       got.records[path] = {}
+      got.bindings[path] = {}
     elseif starts_with(l, "t\t") and path ~= "" then
       push(got.records[path], sub(l, 3))
+    elseif (starts_with(l, "l\t") or starts_with(l, "r\t")) and path ~= "" then
+      push(got.bindings[path], l)
     end
   end
   return got
@@ -50,7 +59,8 @@ end
 
 -- One fixture's run judged against `want`: `ok` (whether it exits 0),
 -- `modules` (paths it must write), `says` (literals its output must hold)
--- and `records` (`{module, record}`, a record line without its `t\t`).
+-- `records` (`{module, record}`, a record line without its `t\t`) and
+-- `bindings` (`{module, record}`, an `l` or `r` line whole).
 function judge(exe, name, root, want, failures)
   local r = run({real(exe), root}, {timeout_ms = 120000, whole = 16000000})
   local got = modules_of(r.out)
@@ -66,6 +76,9 @@ function judge(exe, name, root, want, failures)
   end
   for rec in get(want, "records", {}) do
     if not has_key(got.records, rec.module) or not has_item(got.records[rec.module], rec.record) then push(wrong, "no record `" .. rec.record .. "` in " .. rec.module) end
+  end
+  for rec in get(want, "bindings", {}) do
+    if not has_key(got.bindings, rec.module) or not has_item(got.bindings[rec.module], rec.record) then push(wrong, "no binding record `" .. rec.record .. "` in " .. rec.module) end
   end
   if #wrong == 0 then
     print("ok    " .. name)
@@ -104,5 +117,21 @@ judge(exe, "imported", TESTS .. "/imported/main.roc", {ok = true,
   }}, failures)
 judge(exe, "notapp", TESTS .. "/nested/inner/Inner.roc", {ok = false,
   says = {"is not an app (NotAnAppHeader)"}}, failures)
-if failures.count > 0 then fail("roc-types test: " .. failures.count .. " of 5 fixtures failed") end
-print("roc-types test: 5 fixtures as they say")
+-- tests/scopes/main.roc's lines: `greeting` is bound at 6, `$total` at 9
+-- and reassigned at 10, `countdown` and its `n` at 11, and line 12's
+-- interpolation binds each part at the part's own span.
+local scopes = TESTS .. "/scopes/main.roc"
+judge(exe, "scopes", scopes, {ok = true,
+  modules = {scopes},
+  says = {"roc-types 2 " .. trim(read("roc-version"))},
+  bindings = {
+    {module = scopes, record = "l\t11\t21\t11\t22\tassign\t11\t15\t11\t16"},
+    {module = scopes, record = "l\t10\t11\t10\t17\tvar_assign\t9\t6\t9\t12"},
+    {module = scopes, record = "l\t12\t23\t12\t29\tvar_assign\t9\t6\t9\t12"},
+    {module = scopes, record = "r\t10\t2\t10\t21\t9\t6\t9\t12"},
+    {module = scopes, record = "l\t11\t41\t11\t50\tassign\t11\t2\t11\t11"},
+    {module = scopes, record = "l\t12\t11\t12\t19\tassign\t6\t1\t6\t9"},
+    {module = scopes, record = "l\t12\t11\t12\t19\tassign\t12\t11\t12\t19"},
+  }}, failures)
+if failures.count > 0 then fail("roc-types test: " .. failures.count .. " of 6 fixtures failed") end
+print("roc-types test: 6 fixtures as they say")
